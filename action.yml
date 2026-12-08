@@ -10,9 +10,9 @@ outputs:
   tokens_json:
     description: 'JSON object with every requested token keyed by name. A token Gruntwork withheld from this run is an empty string.'
     value: ${{ steps.get_token.outputs.tokens_json }}
-  withheld_tokens:
-    description: 'JSON object mapping the name of each token Gruntwork withheld from this run to the reason, or {} if none were withheld'
-    value: ${{ steps.get_token.outputs.withheld_tokens }}
+  withheld_scopes:
+    description: 'JSON object mapping each scope Gruntwork withheld from this run (for example infra-root-write) to the reason, or {} if none were withheld. A request for a withheld scope gets an empty token.'
+    value: ${{ steps.get_token.outputs.withheld_scopes }}
 
 runs:
   using: composite
@@ -239,20 +239,20 @@ runs:
 
           // Step 3: Fetch the PATs in parallel, skipping withheld ones (or use fallbacks if auth failed)
           const tokensOutput = {}
-          const withheldTokens = {}
+          const withheldScopes = {}
 
           if (providerToken) {
             // Parallel fetch all tokens
             const fetchPromises = tokenRequests.map(async (req) => {
               if (isWithheld(req)) {
-                return { name: req.name, status: "withheld", withheldReason: scopeAllowance.withheldReason || describeUnavailableScope(req) }
+                return { name: req.name, scope: scopeOf(req), status: "withheld", withheldReason: scopeAllowance.withheldReason || describeUnavailableScope(req) }
               }
               try {
                 const token = await withRetry(() => fetchPat(req.path), `fetchToken:${req.name}`)
                 return { name: req.name, status: "fetched", token }
               } catch (error) {
-                if (error instanceof NonDeployRunResponseError) {
-                  return { name: req.name, status: "withheld", withheldReason: error.reason || describeUnavailableScope(req) }
+                if (error instanceof NonDeployRunResponseError && scopeOf(req) !== undefined) {
+                  return { name: req.name, scope: scopeOf(req), status: "withheld", withheldReason: error.reason || describeUnavailableScope(req) }
                 }
                 console.log(`[${req.name}] Failed to fetch PAT: ${formatError(error)}`)
                 return { name: req.name, status: "failed", fallback_env: req.fallback_env }
@@ -266,7 +266,7 @@ runs:
                 case "withheld":
                   console.log(`[${result.name}] Withheld by Gruntwork: ${escapeLineBreaks(result.withheldReason)}`)
                   tokensOutput[result.name] = ""
-                  withheldTokens[result.name] = result.withheldReason
+                  if (!(result.scope in withheldScopes)) withheldScopes[result.scope] = result.withheldReason
                   break
                 case "fetched":
                   console.log(`[${result.name}] Using GitHubApp token`)
@@ -298,4 +298,4 @@ runs:
           }
 
           core.setOutput('tokens_json', JSON.stringify(tokensOutput))
-          core.setOutput('withheld_tokens', JSON.stringify(withheldTokens))
+          core.setOutput('withheld_scopes', JSON.stringify(withheldScopes))

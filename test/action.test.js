@@ -310,7 +310,7 @@ describe('pipelines-credentials action', () => {
         org_read: 'fallback-read-pat',
         infra_write: 'fallback-write-pat',
       });
-      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(readOutput(core, 'withheld_scopes')).toEqual({});
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
@@ -379,7 +379,7 @@ describe('pipelines-credentials action', () => {
         org_read: 'org-pat',
         infra_write: '',
       });
-      expect(readOutput(core, 'withheld_tokens')).toEqual({ infra_write: WITHHELD_REASON });
+      expect(readOutput(core, 'withheld_scopes')).toEqual({ 'propose-infra-change': WITHHELD_REASON });
       expect(countEntriesContaining(logEntries, `[infra_write] Withheld by Gruntwork: ${WITHHELD_REASON}`)).toBe(1);
       expect(countEntriesContaining(logEntries, 'fallback-write-pat')).toBe(0);
       expect(countEntriesContaining(logEntries, 'INFRA_ROOT_WRITE_TOKEN')).toBe(0);
@@ -410,8 +410,8 @@ describe('pipelines-credentials action', () => {
 
       await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
 
-      expect(readOutput(core, 'withheld_tokens')).toEqual({
-        infra_write: "Gruntwork does not issue 'propose-infra-change' tokens to this run.",
+      expect(readOutput(core, 'withheld_scopes')).toEqual({
+        'propose-infra-change': "Gruntwork does not issue 'propose-infra-change' tokens to this run.",
       });
     });
 
@@ -432,7 +432,7 @@ describe('pipelines-credentials action', () => {
         org_read: 'org-pat',
         infra_write: 'infra-pat',
       });
-      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(readOutput(core, 'withheld_scopes')).toEqual({});
     });
 
     test('withholds a token refused with NON_DEPLOY_RUN without retrying or reading its fallback', async () => {
@@ -452,7 +452,7 @@ describe('pipelines-credentials action', () => {
         org_read: 'org-pat',
         infra_write: '',
       });
-      expect(readOutput(core, 'withheld_tokens')).toEqual({ infra_write: WITHHELD_REASON });
+      expect(readOutput(core, 'withheld_scopes')).toEqual({ 'propose-infra-change': WITHHELD_REASON });
       expect(countEntriesContaining(logEntries, `[infra_write] Withheld by Gruntwork: ${WITHHELD_REASON}`)).toBe(1);
       expect(countEntriesContaining(logEntries, '[fetchToken:infra_write] Attempt')).toBe(0);
       expect(countEntriesContaining(logEntries, 'NonDeployRunResponseError')).toBe(0);
@@ -485,7 +485,7 @@ describe('pipelines-credentials action', () => {
       await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
 
       expect(readOutput(core, 'tokens_json').infra_write).toBe('fallback-write-pat');
-      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(readOutput(core, 'withheld_scopes')).toEqual({});
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
@@ -502,7 +502,7 @@ describe('pipelines-credentials action', () => {
 
       expect(fetch).toHaveBeenCalledTimes(4);
       expect(readOutput(core, 'tokens_json').infra_write).toBe('infra-pat');
-      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(readOutput(core, 'withheld_scopes')).toEqual({});
     });
 
     test('fetches a scope missing from known_scopes and falls back when it is refused', async () => {
@@ -517,7 +517,7 @@ describe('pipelines-credentials action', () => {
 
       expect(fetch.mock.calls[1][0]).toContain('/tokens/pat/propse-infra-change/acme-corp');
       expect(readOutput(core, 'tokens_json')).toEqual({ my_token: 'fallback-value' });
-      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(readOutput(core, 'withheld_scopes')).toEqual({});
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
@@ -550,7 +550,7 @@ describe('pipelines-credentials action', () => {
 
       expect(fetch).toHaveBeenCalledTimes(2);
       expect(readOutput(core, 'tokens_json')).toEqual({ my_token: 'fallback-value' });
-      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(readOutput(core, 'withheld_scopes')).toEqual({});
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
@@ -567,13 +567,63 @@ describe('pipelines-credentials action', () => {
       });
 
       expect(readOutput(core, 'tokens_json')).toEqual({ my_token: '' });
-      expect(readOutput(core, 'withheld_tokens')).toEqual({
-        my_token: "Gruntwork does not issue 'propose-infra-change' tokens to this run.",
+      expect(readOutput(core, 'withheld_scopes')).toEqual({
+        'propose-infra-change': "Gruntwork does not issue 'propose-infra-change' tokens to this run.",
       });
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
-    test('sets withheld_tokens to an empty object when every token is issued', async () => {
+    test('lists a scope withheld from two requests once, with the first reason', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([
+        okResponse('provider-token'),
+        nonDeployRunResponse('first reason'),
+        nonDeployRunResponse('second reason'),
+      ]);
+
+      const { logEntries } = await runAction({
+        coreMock: core,
+        fetchMock: fetch,
+        env: {
+          ...DEFAULT_ENV,
+          TOKEN_REQUESTS: JSON.stringify([
+            { name: 'infra_write', path: 'propose-infra-change/acme-corp', fallback_env: 'INFRA_ROOT_WRITE_TOKEN' },
+            { name: 'other_infra_write', path: 'propose-infra-change/other-corp', fallback_env: 'INFRA_ROOT_WRITE_TOKEN' },
+          ]),
+        },
+      });
+
+      expect(readOutput(core, 'tokens_json')).toEqual({ infra_write: '', other_infra_write: '' });
+      expect(readOutput(core, 'withheld_scopes')).toEqual({ 'propose-infra-change': 'first reason' });
+      expect(countEntriesContaining(logEntries, '[infra_write] Withheld by Gruntwork: first reason')).toBe(1);
+      expect(countEntriesContaining(logEntries, '[other_infra_write] Withheld by Gruntwork: second reason')).toBe(1);
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test('lists each withheld scope from the allow list under its scope', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([loginResponse(['pipelines-read'], WITHHELD_REASON), okResponse('org-pat')]);
+
+      await runAction({
+        coreMock: core,
+        fetchMock: fetch,
+        env: {
+          ...DEFAULT_ENV,
+          TOKEN_REQUESTS: JSON.stringify([
+            { name: 'org_read', path: 'pipelines-read/acme-corp', fallback_env: 'PIPELINES_READ_TOKEN' },
+            { name: 'root_write', path: 'infra-root-write/acme-corp', fallback_env: 'INFRA_ROOT_WRITE_TOKEN' },
+            { name: 'infra_write', path: 'propose-infra-change/acme-corp', fallback_env: 'INFRA_ROOT_WRITE_TOKEN' },
+          ]),
+        },
+      });
+
+      expect(readOutput(core, 'withheld_scopes')).toEqual({
+        'infra-root-write': WITHHELD_REASON,
+        'propose-infra-change': WITHHELD_REASON,
+      });
+    });
+
+    test('sets withheld_scopes to an empty object when every token is issued', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([
         loginResponse(['pipelines-read', 'propose-infra-change', 'pr-comment']),
@@ -585,17 +635,17 @@ describe('pipelines-credentials action', () => {
       await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
 
       expect(readOutput(core, 'tokens_json').infra_write).toBe('infra-pat');
-      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(readOutput(core, 'withheld_scopes')).toEqual({});
     });
 
-    test('sets withheld_tokens to an empty object when login fails and every token falls back', async () => {
+    test('sets withheld_scopes to an empty object when login fails and every token falls back', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([errorResponse(403, 'Forbidden')]);
 
       await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
 
       expect(readOutput(core, 'tokens_json').infra_write).toBe('fallback-write-pat');
-      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(readOutput(core, 'withheld_scopes')).toEqual({});
     });
   });
 
