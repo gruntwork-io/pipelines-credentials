@@ -121,8 +121,7 @@ runs:
           const tokenRequests = JSON.parse(process.env.TOKEN_REQUESTS)
           const apiBaseURL = process.env.API_BASE_URL
           let providerToken = null
-          let allowedScopes
-          let loginWithheldReason
+          let scopeAllowance
 
           const login = async (idToken) => {
             const { response, body } = await sendRequest(`${apiBaseURL}/tokens/auth/login`, {
@@ -144,16 +143,28 @@ runs:
           const throwIfNonDeployRun = (response, body) => {
             const parsedBody = parseJsonOrUndefined(body)
             if (parsedBody?.error !== NON_DEPLOY_RUN) return
-            throw new NonDeployRunResponseError(parsedBody.message, { cause: describeResponse(response) })
+            throw new NonDeployRunResponseError(stringOrUndefined(parsedBody.message), { cause: describeResponse(response) })
           }
 
-          const scopeOf = (tokenRequest) => tokenRequest.path.split("/")[0]
+          const stringOrUndefined = (value) => typeof value === "string" ? value : undefined
+
+          const readScopeAllowance = (loginBody) => {
+            if (!Array.isArray(loginBody.known_scopes) || !Array.isArray(loginBody.allowed_scopes)) return undefined
+            return {
+              knownScopes: loginBody.known_scopes,
+              allowedScopes: loginBody.allowed_scopes,
+              withheldReason: stringOrUndefined(loginBody.withheld_reason)
+            }
+          }
+
+          const scopeOf = (tokenRequest) =>
+            typeof tokenRequest.path === "string" ? tokenRequest.path.split("/")[0] : undefined
 
           const describeUnavailableScope = (tokenRequest) => `the '${scopeOf(tokenRequest)}' scope is not available to this run`
 
-          const getWithheldReason = (tokenRequest) => {
-            if (!allowedScopes || allowedScopes.includes(scopeOf(tokenRequest))) return undefined
-            return loginWithheldReason || describeUnavailableScope(tokenRequest)
+          const isWithheld = (tokenRequest) => {
+            const scope = scopeOf(tokenRequest)
+            return !!scopeAllowance && scopeAllowance.knownScopes.includes(scope) && !scopeAllowance.allowedScopes.includes(scope)
           }
 
           const reportIfLimitExceeded = async (body) => {
@@ -218,8 +229,7 @@ runs:
 
             const loginBody = await withRetry(() => login(idToken), "login")
             providerToken = loginBody.token
-            if (Array.isArray(loginBody.allowed_scopes)) allowedScopes = loginBody.allowed_scopes
-            loginWithheldReason = loginBody.withheld_reason
+            scopeAllowance = readScopeAllowance(loginBody)
           } catch (error) {
             console.log(`Auth failed, using fallbacks for all tokens:`)
             console.log(`  ${formatError(error)}`)
@@ -232,8 +242,9 @@ runs:
           if (providerToken) {
             // Parallel fetch all tokens
             const fetchPromises = tokenRequests.map(async (req) => {
-              const withheldReason = getWithheldReason(req)
-              if (withheldReason) return { name: req.name, withheldReason }
+              if (isWithheld(req)) {
+                return { name: req.name, withheldReason: scopeAllowance.withheldReason || describeUnavailableScope(req) }
+              }
               try {
                 const token = await withRetry(() => fetchPat(req.path), `fetchToken:${req.name}`)
                 return { name: req.name, fallback_env: req.fallback_env, success: true, token }

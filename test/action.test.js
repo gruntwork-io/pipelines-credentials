@@ -116,12 +116,14 @@ function createContextMock(prNumber) {
   };
 }
 
-function loginResponse(allowedScopes, withheldReason) {
+const KNOWN_SCOPES = ['infra-root-write', 'pipelines-read', 'org-repo-admin', 'propose-infra-change', 'pr-comment'];
+
+function loginResponse(allowedScopes, withheldReason, knownScopes = KNOWN_SCOPES) {
   return {
     ok: true,
     status: 200,
     statusText: 'OK',
-    body: { token: 'provider-token', allowed_scopes: allowedScopes, withheld_reason: withheldReason },
+    body: { token: 'provider-token', known_scopes: knownScopes, allowed_scopes: allowedScopes, withheld_reason: withheldReason },
   };
 }
 
@@ -296,6 +298,22 @@ describe('pipelines-credentials action', () => {
       expect(output.infra_write).toBe('fallback-write-pat');
     });
 
+    test('still falls back for every token and withholds none', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([limitExceededResponse(100, 120)]);
+
+      await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV, contextMock: createContextMock() });
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(readOutput(core, 'tokens_json')).toEqual({
+        gruntwork_read: 'fallback-read-pat',
+        org_read: 'fallback-read-pat',
+        infra_write: 'fallback-write-pat',
+      });
+      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
     test('creates PR comment when in PR context', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([limitExceededResponse(100, 120)]);
@@ -466,6 +484,90 @@ describe('pipelines-credentials action', () => {
 
       expect(readOutput(core, 'tokens_json').infra_write).toBe('fallback-write-pat');
       expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      { name: 'allowed_scopes is null', login: loginResponse(null, WITHHELD_REASON) },
+      { name: 'allowed_scopes is not an array', login: loginResponse('pipelines-read', WITHHELD_REASON) },
+      { name: 'known_scopes is missing', login: { ...okResponse(), body: { token: 'provider-token', allowed_scopes: ['pipelines-read'] } } },
+      { name: 'known_scopes is not an array', login: loginResponse(['pipelines-read'], WITHHELD_REASON, {}) },
+    ])('fetches every token when $name', async ({ login }) => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([login, okResponse('gruntwork-pat'), okResponse('org-pat'), okResponse('infra-pat')]);
+
+      await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
+
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(readOutput(core, 'tokens_json').infra_write).toBe('infra-pat');
+      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+    });
+
+    test('fetches a scope missing from known_scopes and falls back when it is refused', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([loginResponse(['pipelines-read']), errorResponse(404, 'Not Found')]);
+
+      await runAction({
+        coreMock: core,
+        fetchMock: fetch,
+        env: { ...SINGLE_TOKEN_ENV, TOKEN_REQUESTS: JSON.stringify([{ name: 'my_token', path: 'propse-infra-change/acme-corp', fallback_env: 'MY_FALLBACK' }]) },
+      });
+
+      expect(fetch.mock.calls[1][0]).toContain('/tokens/pat/propse-infra-change/acme-corp');
+      expect(readOutput(core, 'tokens_json')).toEqual({ my_token: 'fallback-value' });
+      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test('fails the step for a scope missing from known_scopes that is refused without a fallback', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([loginResponse(['pipelines-read']), errorResponse(404, 'Not Found')]);
+
+      await runAction({
+        coreMock: core,
+        fetchMock: fetch,
+        env: { ...SINGLE_TOKEN_ENV, MY_FALLBACK: '', TOKEN_REQUESTS: JSON.stringify([{ name: 'my_token', path: 'propse-infra-change/acme-corp', fallback_env: 'MY_FALLBACK' }]) },
+      });
+
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(core.setFailed).toHaveBeenCalledWith(expect.stringContaining('MY_FALLBACK'));
+    });
+
+    test.each([
+      { name: 'missing', request: { name: 'my_token', fallback_env: 'MY_FALLBACK' } },
+      { name: 'not a string', request: { name: 'my_token', path: 42, fallback_env: 'MY_FALLBACK' } },
+    ])('fetches a request whose path is $name and falls back when it is refused', async ({ request }) => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([loginResponse(['pipelines-read']), errorResponse(404, 'Not Found')]);
+
+      await runAction({
+        coreMock: core,
+        fetchMock: fetch,
+        env: { ...SINGLE_TOKEN_ENV, TOKEN_REQUESTS: JSON.stringify([request]) },
+      });
+
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(readOutput(core, 'tokens_json')).toEqual({ my_token: 'fallback-value' });
+      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      { name: 'a login withheld_reason', fetches: [loginResponse(['pipelines-read'], { text: 'not a string' })] },
+      { name: 'a NON_DEPLOY_RUN message', fetches: [okResponse('provider-token'), nonDeployRunResponse(['not a string'])] },
+    ])('uses the default reason when $name is not a string', async ({ fetches }) => {
+      const core = createCoreMock();
+
+      await runAction({
+        coreMock: core,
+        fetchMock: createFetchMock(fetches),
+        env: { ...SINGLE_TOKEN_ENV, TOKEN_REQUESTS: JSON.stringify([{ name: 'my_token', path: 'propose-infra-change/acme-corp', fallback_env: 'MY_FALLBACK' }]) },
+      });
+
+      expect(readOutput(core, 'tokens_json')).toEqual({ my_token: '' });
+      expect(readOutput(core, 'withheld_tokens')).toEqual({
+        my_token: "the 'propose-infra-change' scope is not available to this run",
+      });
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 

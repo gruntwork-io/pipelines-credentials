@@ -59,8 +59,8 @@ Each token request in the JSON array must have:
 ## How it Works
 
 1. Fetches a GitHub OIDC JWT to authenticate the workflow.
-2. Exchanges the JWT for a Gruntwork provider token and the list of scopes this run may receive.
-3. Withholds every requested token whose scope (the first segment of its `path`) is not in that list, without fetching it.
+2. Exchanges the JWT for a Gruntwork provider token, the scopes Gruntwork knows (`known_scopes`) and the scopes this run may receive (`allowed_scopes`).
+3. Withholds every requested token whose scope (the first segment of its `path`) is in `known_scopes` but not in `allowed_scopes`, without fetching it. A scope missing from `known_scopes` is fetched as usual.
 4. Fetches the remaining PAT tokens in parallel. A token refused with `NON_DEPLOY_RUN` is withheld too.
 5. Falls back to the specified environment variable if a token fetch fails. Withheld tokens are set to an empty string, never use the fallback and never fail the workflow.
 6. Fails the workflow if no fallback is available.
