@@ -411,7 +411,7 @@ describe('pipelines-credentials action', () => {
       await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
 
       expect(readOutput(core, 'withheld_tokens')).toEqual({
-        infra_write: "the 'propose-infra-change' scope is not available to this run",
+        infra_write: "Gruntwork does not issue 'propose-infra-change' tokens to this run.",
       });
     });
 
@@ -454,6 +454,8 @@ describe('pipelines-credentials action', () => {
       });
       expect(readOutput(core, 'withheld_tokens')).toEqual({ infra_write: WITHHELD_REASON });
       expect(countEntriesContaining(logEntries, `[infra_write] Withheld by Gruntwork: ${WITHHELD_REASON}`)).toBe(1);
+      expect(countEntriesContaining(logEntries, '[fetchToken:infra_write] Attempt')).toBe(0);
+      expect(countEntriesContaining(logEntries, 'NonDeployRunResponseError')).toBe(0);
       expect(countEntriesContaining(logEntries, 'INFRA_ROOT_WRITE_TOKEN')).toBe(0);
       expect(core.setFailed).not.toHaveBeenCalled();
     });
@@ -566,7 +568,7 @@ describe('pipelines-credentials action', () => {
 
       expect(readOutput(core, 'tokens_json')).toEqual({ my_token: '' });
       expect(readOutput(core, 'withheld_tokens')).toEqual({
-        my_token: "the 'propose-infra-change' scope is not available to this run",
+        my_token: "Gruntwork does not issue 'propose-infra-change' tokens to this run.",
       });
       expect(core.setFailed).not.toHaveBeenCalled();
     });

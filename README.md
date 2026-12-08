@@ -27,8 +27,8 @@ Each token request in the JSON array must have:
 
 ### Outputs
 
-- `tokens_json`: JSON object with all tokens keyed by name. A token Gruntwork withheld from this run is an empty string.
-- `withheld_tokens`: JSON object mapping the name of each token Gruntwork withheld from this run to the reason. `{}` when none were withheld.
+- `tokens_json`: JSON object with every requested token keyed by name. A token Gruntwork withheld from this run is an empty string.
+- `withheld_tokens`: JSON object mapping the name of each token Gruntwork withheld from this run to the reason, or `{}` if none were withheld.
 
 ### Example
 
@@ -60,7 +60,7 @@ Each token request in the JSON array must have:
 
 1. Fetches a GitHub OIDC JWT to authenticate the workflow.
 2. Exchanges the JWT for a Gruntwork provider token, the scopes Gruntwork knows (`known_scopes`) and the scopes this run may receive (`allowed_scopes`).
-3. Withholds every requested token whose scope (the first segment of its `path`) is in `known_scopes` but not in `allowed_scopes`, without fetching it. A scope missing from `known_scopes` is fetched as usual.
-4. Fetches the remaining PAT tokens in parallel. A token refused with `NON_DEPLOY_RUN` is withheld too.
+3. Skips every requested token whose scope (the first segment of its `path`) Gruntwork lists in `known_scopes` but not in `allowed_scopes`. A scope Gruntwork doesn't list, such as a typo, is still requested, so it fails or falls back as before.
+4. Fetches the other tokens in parallel. If Gruntwork refuses one with a 403 and `NON_DEPLOY_RUN` because this isn't a deploy run, that token is withheld too.
 5. Falls back to the specified environment variable if a token fetch fails. Withheld tokens are set to an empty string, never use the fallback and never fail the workflow.
 6. Fails the workflow if no fallback is available.
