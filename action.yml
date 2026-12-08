@@ -10,6 +10,9 @@ outputs:
   tokens_json:
     description: 'JSON object with all fetched tokens keyed by name'
     value: ${{ steps.get_token.outputs.tokens_json }}
+  withheld_tokens:
+    description: 'JSON object mapping the name of each token Gruntwork withheld from this run to the reason'
+    value: ${{ steps.get_token.outputs.withheld_tokens }}
 
 runs:
   using: composite
@@ -27,12 +30,21 @@ runs:
           const REQUEST_TIMEOUT_MS = 30_000
           const HTTP_FORBIDDEN = 403
           const HTTP_TOO_MANY_REQUESTS = 429
+          const NON_DEPLOY_RUN = "NON_DEPLOY_RUN"
           const TRANSPORT_FAILURE_PATTERN = /TypeError|ECONN|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNABORTED|socket disconnected|Request timeout|AbortError|TimeoutError|TLS/
 
           class RetryableResponseError extends Error {
             constructor(message, options) {
               super(message, options)
               this.name = "RetryableResponseError"
+            }
+          }
+
+          class NonDeployRunResponseError extends Error {
+            constructor(reason, options) {
+              super(`HTTP ${HTTP_FORBIDDEN} ${NON_DEPLOY_RUN}`, options)
+              this.name = "NonDeployRunResponseError"
+              this.reason = reason
             }
           }
 
@@ -109,6 +121,8 @@ runs:
           const tokenRequests = JSON.parse(process.env.TOKEN_REQUESTS)
           const apiBaseURL = process.env.API_BASE_URL
           let providerToken = null
+          let allowedScopes
+          let loginWithheldReason
 
           const login = async (idToken) => {
             const { response, body } = await sendRequest(`${apiBaseURL}/tokens/auth/login`, {
@@ -116,14 +130,30 @@ runs:
               headers: { "Authorization": `Bearer ${idToken}` }
             })
             if (response.status === HTTP_FORBIDDEN) await reportIfLimitExceeded(body)
-            return extractToken(response, body)
+            return extractTokenBody(response, body)
           }
 
           const fetchPat = async (path) => {
             const { response, body } = await sendRequest(`${apiBaseURL}/tokens/pat/${path}`, {
               headers: { "Authorization": `Bearer ${providerToken}` }
             })
-            return extractToken(response, body)
+            if (response.status === HTTP_FORBIDDEN) throwIfNonDeployRun(response, body)
+            return extractTokenBody(response, body).token
+          }
+
+          const throwIfNonDeployRun = (response, body) => {
+            const parsedBody = parseJsonOrUndefined(body)
+            if (parsedBody?.error !== NON_DEPLOY_RUN) return
+            throw new NonDeployRunResponseError(parsedBody.message, { cause: describeResponse(response) })
+          }
+
+          const scopeOf = (tokenRequest) => tokenRequest.path.split("/")[0]
+
+          const describeUnavailableScope = (tokenRequest) => `the '${scopeOf(tokenRequest)}' scope is not available to this run`
+
+          const getWithheldReason = (tokenRequest) => {
+            if (!allowedScopes || allowedScopes.includes(scopeOf(tokenRequest))) return undefined
+            return loginWithheldReason || describeUnavailableScope(tokenRequest)
           }
 
           const reportIfLimitExceeded = async (body) => {
@@ -138,13 +168,13 @@ runs:
             return { response, body: await response.text() }
           }
 
-          const extractToken = (response, body) => {
+          const extractTokenBody = (response, body) => {
             if (!response.ok) throw createHttpError(response, body)
             const parsedBody = parseJsonOrUndefined(body)
             if (parsedBody === undefined) {
               throw new RetryableResponseError("Expected a JSON body", { cause: describeResponseWithBody(response, body) })
             }
-            if (isToken(parsedBody?.token)) return parsedBody.token
+            if (isToken(parsedBody?.token)) return parsedBody
             throw new RetryableResponseError("Expected a token in the JSON body", { cause: describeResponse(response) })
           }
 
@@ -186,7 +216,10 @@ runs:
               "getIDToken"
             )
 
-            providerToken = await withRetry(() => login(idToken), "login")
+            const loginBody = await withRetry(() => login(idToken), "login")
+            providerToken = loginBody.token
+            if (Array.isArray(loginBody.allowed_scopes)) allowedScopes = loginBody.allowed_scopes
+            loginWithheldReason = loginBody.withheld_reason
           } catch (error) {
             console.log(`Auth failed, using fallbacks for all tokens:`)
             console.log(`  ${formatError(error)}`)
@@ -194,14 +227,20 @@ runs:
 
           // Step 3: Fetch all PATs in parallel (or use fallbacks if auth failed)
           const tokensOutput = {}
+          const withheldTokens = {}
 
           if (providerToken) {
             // Parallel fetch all tokens
             const fetchPromises = tokenRequests.map(async (req) => {
+              const withheldReason = getWithheldReason(req)
+              if (withheldReason) return { name: req.name, withheldReason }
               try {
                 const token = await withRetry(() => fetchPat(req.path), `fetchToken:${req.name}`)
                 return { name: req.name, fallback_env: req.fallback_env, success: true, token }
               } catch (error) {
+                if (error instanceof NonDeployRunResponseError) {
+                  return { name: req.name, withheldReason: error.reason || describeUnavailableScope(req) }
+                }
                 console.log(`[${req.name}] Failed to fetch PAT: ${formatError(error)}`)
                 return { name: req.name, fallback_env: req.fallback_env, success: false }
               }
@@ -210,7 +249,11 @@ runs:
             const results = await Promise.all(fetchPromises)
 
             for (const result of results) {
-              if (result.success) {
+              if (result.withheldReason) {
+                console.log(`[${result.name}] Withheld by Gruntwork: ${escapeLineBreaks(result.withheldReason)}`)
+                tokensOutput[result.name] = ""
+                withheldTokens[result.name] = result.withheldReason
+              } else if (result.success) {
                 console.log(`[${result.name}] Using GitHubApp token`)
                 tokensOutput[result.name] = result.token
               } else {
@@ -237,3 +280,4 @@ runs:
           }
 
           core.setOutput('tokens_json', JSON.stringify(tokensOutput))
+          core.setOutput('withheld_tokens', JSON.stringify(withheldTokens))

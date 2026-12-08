@@ -116,6 +116,26 @@ function createContextMock(prNumber) {
   };
 }
 
+function loginResponse(allowedScopes, withheldReason) {
+  return {
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    body: { token: 'provider-token', allowed_scopes: allowedScopes, withheld_reason: withheldReason },
+  };
+}
+
+function nonDeployRunResponse(message) {
+  return errorResponse(403, 'Forbidden', { error: 'NON_DEPLOY_RUN', message });
+}
+
+function readOutput(core, name) {
+  return JSON.parse(core.setOutput.mock.calls.find(c => c[0] === name)[1]);
+}
+
+const WITHHELD_REASON =
+  "This organization limits non-deploy branch token permissions, so 'propose-infra-change' tokens are issued only to push runs on the deploy branch 'main'.";
+
 function limitExceededResponse(limit, used) {
   return errorResponse(403, 'Forbidden', {
     error: 'LIMIT_EXCEEDED',
@@ -320,6 +340,158 @@ describe('pipelines-credentials action', () => {
         body: expect.stringContaining('Your Gruntwork Pipelines have been paused'),
       });
       expect(githubMock.rest.issues.createComment).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('tokens withheld by Gruntwork', () => {
+    test('withholds a scope missing from the allow list without fetching it or reading its fallback', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([
+        loginResponse(['pipelines-read', 'pr-comment'], WITHHELD_REASON),
+        okResponse('gruntwork-pat'),
+        okResponse('org-pat'),
+      ]);
+
+      const { logEntries } = await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
+
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(fetch.mock.calls.map(([url]) => url).filter((url) => url.includes('/propose-infra-change/'))).toEqual([]);
+      expect(readOutput(core, 'tokens_json')).toEqual({
+        gruntwork_read: 'gruntwork-pat',
+        org_read: 'org-pat',
+        infra_write: '',
+      });
+      expect(readOutput(core, 'withheld_tokens')).toEqual({ infra_write: WITHHELD_REASON });
+      expect(countEntriesContaining(logEntries, `[infra_write] Withheld by Gruntwork: ${WITHHELD_REASON}`)).toBe(1);
+      expect(countEntriesContaining(logEntries, 'fallback-write-pat')).toBe(0);
+      expect(countEntriesContaining(logEntries, 'INFRA_ROOT_WRITE_TOKEN')).toBe(0);
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test('does not fail the step when the withheld token has no fallback', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([
+        loginResponse(['pipelines-read'], WITHHELD_REASON),
+        okResponse('gruntwork-pat'),
+        okResponse('org-pat'),
+      ]);
+
+      await runAction({ coreMock: core, fetchMock: fetch, env: { ...DEFAULT_ENV, INFRA_ROOT_WRITE_TOKEN: '' } });
+
+      expect(readOutput(core, 'tokens_json').infra_write).toBe('');
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test('names the scope when login withholds it without a reason', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([
+        loginResponse(['pipelines-read']),
+        okResponse('gruntwork-pat'),
+        okResponse('org-pat'),
+      ]);
+
+      await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
+
+      expect(readOutput(core, 'withheld_tokens')).toEqual({
+        infra_write: "the 'propose-infra-change' scope is not available to this run",
+      });
+    });
+
+    test('fetches every token when login returns no allow list', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([
+        okResponse('provider-token'),
+        okResponse('gruntwork-pat'),
+        okResponse('org-pat'),
+        okResponse('infra-pat'),
+      ]);
+
+      await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
+
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(readOutput(core, 'tokens_json')).toEqual({
+        gruntwork_read: 'gruntwork-pat',
+        org_read: 'org-pat',
+        infra_write: 'infra-pat',
+      });
+      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+    });
+
+    test('withholds a token refused with NON_DEPLOY_RUN without retrying or reading its fallback', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([
+        okResponse('provider-token'),
+        okResponse('gruntwork-pat'),
+        okResponse('org-pat'),
+        nonDeployRunResponse(WITHHELD_REASON),
+      ]);
+
+      const { logEntries } = await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
+
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(readOutput(core, 'tokens_json')).toEqual({
+        gruntwork_read: 'gruntwork-pat',
+        org_read: 'org-pat',
+        infra_write: '',
+      });
+      expect(readOutput(core, 'withheld_tokens')).toEqual({ infra_write: WITHHELD_REASON });
+      expect(countEntriesContaining(logEntries, `[infra_write] Withheld by Gruntwork: ${WITHHELD_REASON}`)).toBe(1);
+      expect(countEntriesContaining(logEntries, 'INFRA_ROOT_WRITE_TOKEN')).toBe(0);
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test('does not retry a NON_DEPLOY_RUN refusal whose message looks like a network error', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([
+        okResponse('provider-token'),
+        nonDeployRunResponse("This run has ref 'refs/heads/fix-ETIMEDOUT-TypeError'."),
+      ]);
+
+      await runAction({ coreMock: core, fetchMock: fetch, env: SINGLE_TOKEN_ENV });
+
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(readOutput(core, 'tokens_json')).toEqual({ my_token: '' });
+    });
+
+    test('still uses the fallback for a 403 without the NON_DEPLOY_RUN code', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([
+        okResponse('provider-token'),
+        okResponse('gruntwork-pat'),
+        okResponse('org-pat'),
+        errorResponse(403, 'Forbidden', { error: 'Forbidden' }),
+      ]);
+
+      await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
+
+      expect(readOutput(core, 'tokens_json').infra_write).toBe('fallback-write-pat');
+      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test('sets withheld_tokens to an empty object when every token is issued', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([
+        loginResponse(['pipelines-read', 'propose-infra-change', 'pr-comment']),
+        okResponse('gruntwork-pat'),
+        okResponse('org-pat'),
+        okResponse('infra-pat'),
+      ]);
+
+      await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
+
+      expect(readOutput(core, 'tokens_json').infra_write).toBe('infra-pat');
+      expect(readOutput(core, 'withheld_tokens')).toEqual({});
+    });
+
+    test('sets withheld_tokens to an empty object when login fails and every token falls back', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([errorResponse(403, 'Forbidden')]);
+
+      await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
+
+      expect(readOutput(core, 'tokens_json').infra_write).toBe('fallback-write-pat');
+      expect(readOutput(core, 'withheld_tokens')).toEqual({});
     });
   });
 
