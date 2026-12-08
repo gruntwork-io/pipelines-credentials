@@ -28,7 +28,7 @@ Each token request in the JSON array must have:
 ### Outputs
 
 - `tokens_json`: JSON object with every requested token keyed by name. A token Gruntwork withheld from this run is an empty string.
-- `withheld_scopes`: JSON object mapping each scope Gruntwork withheld from this run (for example `infra-root-write`) to the reason, or `{}` if none were withheld. A request for a withheld scope gets an empty token.
+- `withheld_scopes`: JSON object mapping each scope Gruntwork withheld from this run (for example `infra-root-write`) to the reason, or `{}` if none were withheld.
 
 ### Example
 

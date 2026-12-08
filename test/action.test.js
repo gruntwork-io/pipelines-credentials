@@ -136,7 +136,7 @@ function readOutput(core, name) {
 }
 
 const WITHHELD_REASON =
-  "This organization limits non-deploy branch token permissions, so 'propose-infra-change' tokens are issued only to push runs on the deploy branch 'main'.";
+  "This organization limits non-deploy branch token permissions, so 'infra-root-write', 'org-repo-admin' and 'propose-infra-change' tokens are issued only to push, workflow_dispatch, schedule or repository_dispatch runs on the deploy branch 'main'.";
 
 function limitExceededResponse(limit, used) {
   return errorResponse(403, 'Forbidden', {
