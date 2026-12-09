@@ -435,58 +435,33 @@ describe('pipelines-credentials action', () => {
       expect(readOutput(core, 'withheld_scopes')).toEqual({});
     });
 
-    test('withholds a token refused with NON_DEPLOY_RUN without retrying or reading its fallback', async () => {
+    test.each([
+      { name: 'a plain 403', refusal: errorResponse(403, 'Forbidden', { error: 'Forbidden' }) },
+      { name: 'a 403 with NON_DEPLOY_RUN', refusal: nonDeployRunResponse("This run has ref 'refs/heads/fix-ETIMEDOUT-TypeError'.") },
+    ])('uses the fallback without retrying for $name', async ({ refusal }) => {
       const core = createCoreMock();
       const fetch = createFetchMock([
         okResponse('provider-token'),
         okResponse('gruntwork-pat'),
         okResponse('org-pat'),
-        nonDeployRunResponse(WITHHELD_REASON),
-      ]);
-
-      const { logEntries } = await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
-
-      expect(fetch).toHaveBeenCalledTimes(4);
-      expect(readOutput(core, 'tokens_json')).toEqual({
-        gruntwork_read: 'gruntwork-pat',
-        org_read: 'org-pat',
-        infra_write: '',
-      });
-      expect(readOutput(core, 'withheld_scopes')).toEqual({ 'propose-infra-change': WITHHELD_REASON });
-      expect(countEntriesContaining(logEntries, `[infra_write] Withheld by the Gruntwork Developer Portal API: ${WITHHELD_REASON}`)).toBe(1);
-      expect(countEntriesContaining(logEntries, '[fetchToken:infra_write] Attempt')).toBe(0);
-      expect(countEntriesContaining(logEntries, 'NonDeployRunResponseError')).toBe(0);
-      expect(countEntriesContaining(logEntries, 'INFRA_ROOT_WRITE_TOKEN')).toBe(0);
-      expect(core.setFailed).not.toHaveBeenCalled();
-    });
-
-    test('does not retry a NON_DEPLOY_RUN refusal whose message looks like a network error', async () => {
-      const core = createCoreMock();
-      const fetch = createFetchMock([
-        okResponse('provider-token'),
-        nonDeployRunResponse("This run has ref 'refs/heads/fix-ETIMEDOUT-TypeError'."),
-      ]);
-
-      await runAction({ coreMock: core, fetchMock: fetch, env: SINGLE_TOKEN_ENV });
-
-      expect(fetch).toHaveBeenCalledTimes(2);
-      expect(readOutput(core, 'tokens_json')).toEqual({ my_token: '' });
-    });
-
-    test('uses the fallback for a 403 without the NON_DEPLOY_RUN code', async () => {
-      const core = createCoreMock();
-      const fetch = createFetchMock([
-        okResponse('provider-token'),
-        okResponse('gruntwork-pat'),
-        okResponse('org-pat'),
-        errorResponse(403, 'Forbidden', { error: 'Forbidden' }),
+        refusal,
       ]);
 
       await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
 
+      expect(fetch).toHaveBeenCalledTimes(4);
       expect(readOutput(core, 'tokens_json').infra_write).toBe('fallback-write-pat');
       expect(readOutput(core, 'withheld_scopes')).toEqual({});
       expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test('fails the step for a 403 with NON_DEPLOY_RUN when there is no fallback', async () => {
+      const core = createCoreMock();
+      const fetch = createFetchMock([okResponse('provider-token'), nonDeployRunResponse(WITHHELD_REASON)]);
+
+      await runAction({ coreMock: core, fetchMock: fetch, env: { ...SINGLE_TOKEN_ENV, MY_FALLBACK: '' } });
+
+      expect(core.setFailed).toHaveBeenCalledWith(expect.stringContaining('MY_FALLBACK'));
     });
 
     test.each([
@@ -554,15 +529,12 @@ describe('pipelines-credentials action', () => {
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
-    test.each([
-      { name: 'a login withheld_reason', fetches: [loginResponse(['pipelines-read'], { text: 'not a string' })] },
-      { name: 'a NON_DEPLOY_RUN message', fetches: [okResponse('provider-token'), nonDeployRunResponse(['not a string'])] },
-    ])('uses the default reason when $name is not a string', async ({ fetches }) => {
+    test('uses the default reason when the login withheld_reason is not a string', async () => {
       const core = createCoreMock();
 
       await runAction({
         coreMock: core,
-        fetchMock: createFetchMock(fetches),
+        fetchMock: createFetchMock([loginResponse(['pipelines-read'], { text: 'not a string' })]),
         env: { ...SINGLE_TOKEN_ENV, TOKEN_REQUESTS: JSON.stringify([{ name: 'my_token', path: 'propose-infra-change/acme-corp', fallback_env: 'MY_FALLBACK' }]) },
       });
 
@@ -573,13 +545,9 @@ describe('pipelines-credentials action', () => {
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
-    test('lists a scope withheld from two requests once, with the first reason', async () => {
+    test('lists a scope withheld from two requests once', async () => {
       const core = createCoreMock();
-      const fetch = createFetchMock([
-        okResponse('provider-token'),
-        nonDeployRunResponse('first reason'),
-        nonDeployRunResponse('second reason'),
-      ]);
+      const fetch = createFetchMock([loginResponse(['pipelines-read'], WITHHELD_REASON)]);
 
       const { logEntries } = await runAction({
         coreMock: core,
@@ -593,10 +561,11 @@ describe('pipelines-credentials action', () => {
         },
       });
 
+      expect(fetch).toHaveBeenCalledTimes(1);
       expect(readOutput(core, 'tokens_json')).toEqual({ infra_write: '', other_infra_write: '' });
-      expect(readOutput(core, 'withheld_scopes')).toEqual({ 'propose-infra-change': 'first reason' });
-      expect(countEntriesContaining(logEntries, '[infra_write] Withheld by the Gruntwork Developer Portal API: first reason')).toBe(1);
-      expect(countEntriesContaining(logEntries, '[other_infra_write] Withheld by the Gruntwork Developer Portal API: second reason')).toBe(1);
+      expect(readOutput(core, 'withheld_scopes')).toEqual({ 'propose-infra-change': WITHHELD_REASON });
+      expect(countEntriesContaining(logEntries, `[infra_write] Withheld by the Gruntwork Developer Portal API: ${WITHHELD_REASON}`)).toBe(1);
+      expect(countEntriesContaining(logEntries, `[other_infra_write] Withheld by the Gruntwork Developer Portal API: ${WITHHELD_REASON}`)).toBe(1);
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 

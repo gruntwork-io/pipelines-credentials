@@ -30,21 +30,12 @@ runs:
           const REQUEST_TIMEOUT_MS = 30_000
           const HTTP_FORBIDDEN = 403
           const HTTP_TOO_MANY_REQUESTS = 429
-          const NON_DEPLOY_RUN = "NON_DEPLOY_RUN"
           const TRANSPORT_FAILURE_PATTERN = /TypeError|ECONN|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNABORTED|socket disconnected|Request timeout|AbortError|TimeoutError|TLS/
 
           class RetryableResponseError extends Error {
             constructor(message, options) {
               super(message, options)
               this.name = "RetryableResponseError"
-            }
-          }
-
-          class NonDeployRunResponseError extends Error {
-            constructor(reason, options) {
-              super(`HTTP ${HTTP_FORBIDDEN} ${NON_DEPLOY_RUN}`, options)
-              this.name = "NonDeployRunResponseError"
-              this.reason = reason
             }
           }
 
@@ -68,7 +59,6 @@ runs:
               try {
                 return await fn()
               } catch (error) {
-                if (error instanceof NonDeployRunResponseError) throw error
                 const isRetryable = isRetryableError(error)
                 console.log(`[${stepName}] Attempt ${i}/${retries} failed (retryable: ${isRetryable})`)
                 console.log(`  ${formatError(error)}`)
@@ -137,14 +127,7 @@ runs:
             const { response, body } = await sendRequest(`${apiBaseURL}/tokens/pat/${path}`, {
               headers: { "Authorization": `Bearer ${providerToken}` }
             })
-            if (response.status === HTTP_FORBIDDEN) throwIfNonDeployRun(response, body)
             return extractTokenBody(response, body).token
-          }
-
-          const throwIfNonDeployRun = (response, body) => {
-            const parsedBody = parseJsonOrUndefined(body)
-            if (parsedBody?.error !== NON_DEPLOY_RUN) return
-            throw new NonDeployRunResponseError(stringOrUndefined(parsedBody.message), { cause: describeResponse(response) })
           }
 
           const stringOrUndefined = (value) => typeof value === "string" ? value : undefined
@@ -250,9 +233,6 @@ runs:
                 const token = await withRetry(() => fetchPat(req.path), `fetchToken:${req.name}`)
                 return { name: req.name, status: "fetched", token }
               } catch (error) {
-                if (error instanceof NonDeployRunResponseError && scopeOf(req) !== undefined) {
-                  return { name: req.name, scope: scopeOf(req), status: "withheld", withheldReason: error.reason || describeUnavailableScope(req) }
-                }
                 console.log(`[${req.name}] Failed to fetch PAT: ${formatError(error)}`)
                 return { name: req.name, status: "failed", fallback_env: req.fallback_env }
               }
@@ -265,7 +245,7 @@ runs:
                 case "withheld":
                   console.log(`[${result.name}] Withheld by the Gruntwork Developer Portal API: ${escapeLineBreaks(result.withheldReason)}`)
                   tokensOutput[result.name] = ""
-                  if (!Object.hasOwn(withheldScopes, result.scope)) withheldScopes[result.scope] = result.withheldReason
+                  withheldScopes[result.scope] = result.withheldReason
                   break
                 case "fetched":
                   console.log(`[${result.name}] Using GitHubApp token`)
