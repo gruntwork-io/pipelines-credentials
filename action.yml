@@ -163,7 +163,7 @@ runs:
 
           const describeUnavailableScope = (tokenRequest) => `Gruntwork does not issue '${scopeOf(tokenRequest)}' tokens to this run.`
 
-          // Withhold only scopes the token service says it knows. A scope it doesn't list (a typo, or one newer than the service) is fetched, so it fails or falls back as before.
+          // Withhold only scopes the token service says it knows. A scope it doesn't list (a typo, or one newer than the service) is fetched like any other, so it either succeeds or fails and uses its fallback secret.
           const isWithheld = (tokenRequest) => {
             const scope = scopeOf(tokenRequest)
             return !!scopeAllowance && scopeAllowance.knownScopes.includes(scope) && !scopeAllowance.allowedScopes.includes(scope)

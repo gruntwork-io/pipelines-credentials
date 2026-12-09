@@ -60,7 +60,7 @@ Each token request in the JSON array must have:
 
 1. Fetches a GitHub OIDC JWT to authenticate the workflow.
 2. Exchanges the JWT for a Gruntwork provider token, the scopes Gruntwork knows (`known_scopes`) and the scopes this run may receive (`allowed_scopes`).
-3. Skips every requested token whose scope (the first segment of its `path`) Gruntwork lists in `known_scopes` but not in `allowed_scopes`. A scope Gruntwork doesn't list, such as a typo, is still requested, so it fails or falls back as before.
+3. Skips every requested token whose scope (the first segment of its `path`) Gruntwork lists in `known_scopes` but not in `allowed_scopes`. A scope Gruntwork doesn't list, such as a typo, is requested like any other, so it either succeeds or fails and uses its fallback secret.
 4. Fetches the other tokens in parallel. If Gruntwork refuses one with a 403 and `NON_DEPLOY_RUN` because this isn't a deploy run, that token is withheld too.
 5. Falls back to the specified environment variable if a token fetch fails. Withheld tokens are set to an empty string, never use the fallback and never fail the workflow.
 6. Fails the workflow if no fallback is available.
