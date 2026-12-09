@@ -298,7 +298,7 @@ describe('pipelines-credentials action', () => {
       expect(output.infra_write).toBe('fallback-write-pat');
     });
 
-    test('still falls back for every token and withholds none', async () => {
+    test('falls back for every token and withholds none', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([limitExceededResponse(100, 120)]);
 
@@ -361,7 +361,7 @@ describe('pipelines-credentials action', () => {
     });
   });
 
-  describe('tokens withheld by Gruntwork', () => {
+  describe('tokens withheld by the Gruntwork Developer Portal API', () => {
     test('withholds a scope missing from the allow list without fetching it or reading its fallback', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([
@@ -380,7 +380,7 @@ describe('pipelines-credentials action', () => {
         infra_write: '',
       });
       expect(readOutput(core, 'withheld_scopes')).toEqual({ 'propose-infra-change': WITHHELD_REASON });
-      expect(countEntriesContaining(logEntries, `[infra_write] Withheld by Gruntwork: ${WITHHELD_REASON}`)).toBe(1);
+      expect(countEntriesContaining(logEntries, `[infra_write] Withheld by the Gruntwork Developer Portal API: ${WITHHELD_REASON}`)).toBe(1);
       expect(countEntriesContaining(logEntries, 'fallback-write-pat')).toBe(0);
       expect(countEntriesContaining(logEntries, 'INFRA_ROOT_WRITE_TOKEN')).toBe(0);
       expect(core.setFailed).not.toHaveBeenCalled();
@@ -411,7 +411,7 @@ describe('pipelines-credentials action', () => {
       await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
 
       expect(readOutput(core, 'withheld_scopes')).toEqual({
-        'propose-infra-change': "Gruntwork does not issue 'propose-infra-change' tokens to this run.",
+        'propose-infra-change': "The Gruntwork Developer Portal API does not issue 'propose-infra-change' tokens to this run.",
       });
     });
 
@@ -453,7 +453,7 @@ describe('pipelines-credentials action', () => {
         infra_write: '',
       });
       expect(readOutput(core, 'withheld_scopes')).toEqual({ 'propose-infra-change': WITHHELD_REASON });
-      expect(countEntriesContaining(logEntries, `[infra_write] Withheld by Gruntwork: ${WITHHELD_REASON}`)).toBe(1);
+      expect(countEntriesContaining(logEntries, `[infra_write] Withheld by the Gruntwork Developer Portal API: ${WITHHELD_REASON}`)).toBe(1);
       expect(countEntriesContaining(logEntries, '[fetchToken:infra_write] Attempt')).toBe(0);
       expect(countEntriesContaining(logEntries, 'NonDeployRunResponseError')).toBe(0);
       expect(countEntriesContaining(logEntries, 'INFRA_ROOT_WRITE_TOKEN')).toBe(0);
@@ -473,7 +473,7 @@ describe('pipelines-credentials action', () => {
       expect(readOutput(core, 'tokens_json')).toEqual({ my_token: '' });
     });
 
-    test('still uses the fallback for a 403 without the NON_DEPLOY_RUN code', async () => {
+    test('uses the fallback for a 403 without the NON_DEPLOY_RUN code', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([
         okResponse('provider-token'),
@@ -568,7 +568,7 @@ describe('pipelines-credentials action', () => {
 
       expect(readOutput(core, 'tokens_json')).toEqual({ my_token: '' });
       expect(readOutput(core, 'withheld_scopes')).toEqual({
-        'propose-infra-change': "Gruntwork does not issue 'propose-infra-change' tokens to this run.",
+        'propose-infra-change': "The Gruntwork Developer Portal API does not issue 'propose-infra-change' tokens to this run.",
       });
       expect(core.setFailed).not.toHaveBeenCalled();
     });
@@ -595,8 +595,8 @@ describe('pipelines-credentials action', () => {
 
       expect(readOutput(core, 'tokens_json')).toEqual({ infra_write: '', other_infra_write: '' });
       expect(readOutput(core, 'withheld_scopes')).toEqual({ 'propose-infra-change': 'first reason' });
-      expect(countEntriesContaining(logEntries, '[infra_write] Withheld by Gruntwork: first reason')).toBe(1);
-      expect(countEntriesContaining(logEntries, '[other_infra_write] Withheld by Gruntwork: second reason')).toBe(1);
+      expect(countEntriesContaining(logEntries, '[infra_write] Withheld by the Gruntwork Developer Portal API: first reason')).toBe(1);
+      expect(countEntriesContaining(logEntries, '[other_infra_write] Withheld by the Gruntwork Developer Portal API: second reason')).toBe(1);
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 

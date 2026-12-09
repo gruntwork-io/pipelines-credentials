@@ -8,10 +8,10 @@ inputs:
     default: "https://api.prod.app.gruntwork.io/api/v1"
 outputs:
   tokens_json:
-    description: 'JSON object with every requested token keyed by name. A token Gruntwork withheld from this run is an empty string.'
+    description: 'JSON object with every requested token keyed by name. A token the Gruntwork Developer Portal API withheld from this run is an empty string.'
     value: ${{ steps.get_token.outputs.tokens_json }}
   withheld_scopes:
-    description: 'JSON object mapping each scope Gruntwork withheld from this run (for example infra-root-write) to the reason, or {} if none were withheld.'
+    description: 'JSON object mapping each scope the Gruntwork Developer Portal API withheld from this run (for example infra-root-write) to the reason, or {} if none were withheld.'
     value: ${{ steps.get_token.outputs.withheld_scopes }}
 
 runs:
@@ -161,9 +161,9 @@ runs:
           const scopeOf = (tokenRequest) =>
             typeof tokenRequest.path === "string" ? tokenRequest.path.split("/")[0] : undefined
 
-          const describeUnavailableScope = (tokenRequest) => `Gruntwork does not issue '${scopeOf(tokenRequest)}' tokens to this run.`
+          const describeUnavailableScope = (tokenRequest) => `The Gruntwork Developer Portal API does not issue '${scopeOf(tokenRequest)}' tokens to this run.`
 
-          // Withhold only scopes the token service says it knows. A scope it doesn't list (a typo, or one newer than the service) is fetched like any other, so it either succeeds or fails and uses its fallback secret.
+          // Withhold only scopes the Gruntwork Developer Portal API says it knows. A scope it doesn't list (a typo, or one newer than the Developer Portal API) is fetched like any other, so it either succeeds or fails and uses its fallback secret.
           const isWithheld = (tokenRequest) => {
             const scope = scopeOf(tokenRequest)
             return !!scopeAllowance && scopeAllowance.knownScopes.includes(scope) && !scopeAllowance.allowedScopes.includes(scope)
@@ -263,7 +263,7 @@ runs:
             for (const result of results) {
               switch (result.status) {
                 case "withheld":
-                  console.log(`[${result.name}] Withheld by Gruntwork: ${escapeLineBreaks(result.withheldReason)}`)
+                  console.log(`[${result.name}] Withheld by the Gruntwork Developer Portal API: ${escapeLineBreaks(result.withheldReason)}`)
                   tokensOutput[result.name] = ""
                   if (!Object.hasOwn(withheldScopes, result.scope)) withheldScopes[result.scope] = result.withheldReason
                   break

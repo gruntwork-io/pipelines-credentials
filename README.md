@@ -27,8 +27,8 @@ Each token request in the JSON array must have:
 
 ### Outputs
 
-- `tokens_json`: JSON object with every requested token keyed by name. A token Gruntwork withheld from this run is an empty string.
-- `withheld_scopes`: JSON object mapping each scope Gruntwork withheld from this run (for example `infra-root-write`) to the reason, or `{}` if none were withheld.
+- `tokens_json`: JSON object with every requested token keyed by name. A token the Gruntwork Developer Portal API withheld from this run is an empty string.
+- `withheld_scopes`: JSON object mapping each scope the Gruntwork Developer Portal API withheld from this run (for example `infra-root-write`) to the reason, or `{}` if none were withheld.
 
 ### Example
 
@@ -59,8 +59,8 @@ Each token request in the JSON array must have:
 ## How it Works
 
 1. Fetches a GitHub OIDC JWT to authenticate the workflow.
-2. Exchanges the JWT for a Gruntwork provider token, the scopes Gruntwork knows (`known_scopes`) and the scopes this run may receive (`allowed_scopes`).
-3. Skips every requested token whose scope (the first segment of its `path`) Gruntwork lists in `known_scopes` but not in `allowed_scopes`. A scope Gruntwork doesn't list, such as a typo, is requested like any other, so it either succeeds or fails and uses its fallback secret.
-4. Fetches the other tokens in parallel. If Gruntwork refuses one with a 403 and `NON_DEPLOY_RUN` because this isn't a deploy run, that token is withheld too.
+2. Exchanges the JWT with the Gruntwork Developer Portal API for a provider token, the scopes the Developer Portal API knows (`known_scopes`) and the scopes this run may receive (`allowed_scopes`).
+3. Skips every requested token whose scope (the first segment of its `path`) the Developer Portal API lists in `known_scopes` but not in `allowed_scopes`. A scope the Developer Portal API doesn't list, such as a typo, is requested like any other, so it either succeeds or fails and uses its fallback secret.
+4. Fetches the other tokens in parallel. If the Developer Portal API refuses one with a 403 and `NON_DEPLOY_RUN` because this isn't a deploy run, that token is withheld too.
 5. Falls back to the specified environment variable if a token fetch fails. Withheld tokens are set to an empty string, never use the fallback and never fail the workflow.
 6. Fails the workflow if no fallback is available.
