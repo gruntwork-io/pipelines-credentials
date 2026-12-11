@@ -8,8 +8,11 @@ inputs:
     default: "https://api.prod.app.gruntwork.io/api/v1"
 outputs:
   tokens_json:
-    description: 'JSON object with all fetched tokens keyed by name'
+    description: 'JSON object with every requested token keyed by name. A token the Gruntwork Developer Portal API withheld from this run is an empty string.'
     value: ${{ steps.get_token.outputs.tokens_json }}
+  withheld_scopes:
+    description: 'JSON object mapping each scope the Gruntwork Developer Portal API withheld from this run (for example infra-root-write) to the reason, or {} if none were withheld.'
+    value: ${{ steps.get_token.outputs.withheld_scopes }}
 
 runs:
   using: composite
@@ -109,6 +112,7 @@ runs:
           const tokenRequests = JSON.parse(process.env.TOKEN_REQUESTS)
           const apiBaseURL = process.env.API_BASE_URL
           let providerToken = null
+          let deniedScopeReasons
 
           const login = async (idToken) => {
             const { response, body } = await sendRequest(`${apiBaseURL}/tokens/auth/login`, {
@@ -116,15 +120,34 @@ runs:
               headers: { "Authorization": `Bearer ${idToken}` }
             })
             if (response.status === HTTP_FORBIDDEN) await reportIfLimitExceeded(body)
-            return extractToken(response, body)
+            return extractTokenBody(response, body)
           }
 
           const fetchPat = async (path) => {
             const { response, body } = await sendRequest(`${apiBaseURL}/tokens/pat/${path}`, {
               headers: { "Authorization": `Bearer ${providerToken}` }
             })
-            return extractToken(response, body)
+            return extractTokenBody(response, body).token
           }
+
+          const stringOrUndefined = (value) => typeof value === "string" ? value : undefined
+
+          const readDeniedScopeReasons = (loginBody) => {
+            if (!Array.isArray(loginBody.denied_scopes)) return undefined
+            const reasons = new Map()
+            for (const deniedScope of loginBody.denied_scopes) {
+              if (typeof deniedScope?.scope === "string") reasons.set(deniedScope.scope, stringOrUndefined(deniedScope.reason))
+            }
+            return reasons
+          }
+
+          const scopeOf = (tokenRequest) =>
+            typeof tokenRequest.path === "string" ? tokenRequest.path.split("/")[0] : undefined
+
+          const describeUnavailableScope = (tokenRequest) => `The Gruntwork Developer Portal API does not issue '${scopeOf(tokenRequest)}' tokens to this run.`
+
+          // Withhold only scopes the Gruntwork Developer Portal API lists in denied_scopes. A scope it doesn't list (a typo, or one newer than the Developer Portal API) is fetched like any other, so it either succeeds or fails and uses its fallback secret.
+          const isWithheld = (tokenRequest) => !!deniedScopeReasons && deniedScopeReasons.has(scopeOf(tokenRequest))
 
           const reportIfLimitExceeded = async (body) => {
             const parsedBody = parseJsonOrUndefined(body)
@@ -138,13 +161,13 @@ runs:
             return { response, body: await response.text() }
           }
 
-          const extractToken = (response, body) => {
+          const extractTokenBody = (response, body) => {
             if (!response.ok) throw createHttpError(response, body)
             const parsedBody = parseJsonOrUndefined(body)
             if (parsedBody === undefined) {
               throw new RetryableResponseError("Expected a JSON body", { cause: describeResponseWithBody(response, body) })
             }
-            if (isToken(parsedBody?.token)) return parsedBody.token
+            if (isToken(parsedBody?.token)) return parsedBody
             throw new RetryableResponseError("Expected a token in the JSON body", { cause: describeResponse(response) })
           }
 
@@ -186,41 +209,55 @@ runs:
               "getIDToken"
             )
 
-            providerToken = await withRetry(() => login(idToken), "login")
+            const loginBody = await withRetry(() => login(idToken), "login")
+            providerToken = loginBody.token
+            deniedScopeReasons = readDeniedScopeReasons(loginBody)
           } catch (error) {
             console.log(`Auth failed, using fallbacks for all tokens:`)
             console.log(`  ${formatError(error)}`)
           }
 
-          // Step 3: Fetch all PATs in parallel (or use fallbacks if auth failed)
+          // Step 3: Fetch the PATs in parallel, skipping withheld ones (or use fallbacks if auth failed)
           const tokensOutput = {}
+          const withheldScopes = {}
 
           if (providerToken) {
-            // Parallel fetch all tokens
             const fetchPromises = tokenRequests.map(async (req) => {
+              if (isWithheld(req)) {
+                return { name: req.name, scope: scopeOf(req), status: "withheld", withheldReason: deniedScopeReasons.get(scopeOf(req)) || describeUnavailableScope(req) }
+              }
               try {
                 const token = await withRetry(() => fetchPat(req.path), `fetchToken:${req.name}`)
-                return { name: req.name, fallback_env: req.fallback_env, success: true, token }
+                return { name: req.name, status: "fetched", token }
               } catch (error) {
                 console.log(`[${req.name}] Failed to fetch PAT: ${formatError(error)}`)
-                return { name: req.name, fallback_env: req.fallback_env, success: false }
+                return { name: req.name, status: "failed", fallback_env: req.fallback_env }
               }
             })
 
             const results = await Promise.all(fetchPromises)
 
             for (const result of results) {
-              if (result.success) {
-                console.log(`[${result.name}] Using GitHubApp token`)
-                tokensOutput[result.name] = result.token
-              } else {
-                const fallbackValue = process.env[result.fallback_env]
-                if (!fallbackValue) {
-                  core.setFailed(`Token ${result.name} failed and no fallback (${result.fallback_env}) provided.`)
-                  return
+              switch (result.status) {
+                case "withheld":
+                  console.log(`[${result.name}] Withheld by the Gruntwork Developer Portal API: ${escapeLineBreaks(result.withheldReason)}`)
+                  tokensOutput[result.name] = ""
+                  withheldScopes[result.scope] = result.withheldReason
+                  break
+                case "fetched":
+                  console.log(`[${result.name}] Using GitHubApp token`)
+                  tokensOutput[result.name] = result.token
+                  break
+                case "failed": {
+                  const fallbackValue = process.env[result.fallback_env]
+                  if (!fallbackValue) {
+                    core.setFailed(`Token ${result.name} failed and no fallback (${result.fallback_env}) provided.`)
+                    return
+                  }
+                  console.log(`[${result.name}] Using fallback token from ${result.fallback_env}`)
+                  tokensOutput[result.name] = fallbackValue.trim()
+                  break
                 }
-                console.log(`[${result.name}] Using fallback token from ${result.fallback_env}`)
-                tokensOutput[result.name] = fallbackValue.trim()
               }
             }
           } else {
@@ -237,3 +274,4 @@ runs:
           }
 
           core.setOutput('tokens_json', JSON.stringify(tokensOutput))
+          core.setOutput('withheld_scopes', JSON.stringify(withheldScopes))

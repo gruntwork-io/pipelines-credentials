@@ -27,7 +27,8 @@ Each token request in the JSON array must have:
 
 ### Outputs
 
-- `tokens_json`: JSON object with all tokens keyed by name
+- `tokens_json`: JSON object with every requested token keyed by name. A token the Gruntwork Developer Portal API withheld from this run is an empty string.
+- `withheld_scopes`: JSON object mapping each scope the Gruntwork Developer Portal API withheld from this run (for example `infra-root-write`) to the reason, or `{}` if none were withheld.
 
 ### Example
 
@@ -58,7 +59,8 @@ Each token request in the JSON array must have:
 ## How it Works
 
 1. Fetches a GitHub OIDC JWT to authenticate the workflow.
-2. Exchanges the JWT for a Gruntwork provider token.
-3. Fetches all requested PAT tokens in parallel.
-4. Falls back to the specified environment variable if a token fetch fails.
-5. Fails the workflow if no fallback is available.
+2. Exchanges the JWT with the Gruntwork Developer Portal API for a provider token and the scopes this run is denied (`denied_scopes`), each with a reason.
+3. Skips every requested token whose scope (the first segment of its `path`) the Developer Portal API lists in `denied_scopes`, and logs that scope's reason. A scope the Developer Portal API doesn't list, such as a typo, is requested like any other, so it either succeeds or fails and uses its fallback secret.
+4. Fetches the other tokens in parallel.
+5. Falls back to the specified environment variable if a token fetch fails. Withheld tokens are set to an empty string, never use the fallback and never fail the workflow.
+6. Fails the workflow if no fallback is available.
