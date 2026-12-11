@@ -116,14 +116,26 @@ function createContextMock(prNumber) {
   };
 }
 
-const KNOWN_SCOPES = ['infra-root-write', 'pipelines-read', 'org-repo-admin', 'propose-infra-change', 'pr-comment'];
+const WITHHELD_REASON =
+  "This organization limits non-deploy branch token permissions, so 'propose-infra-change' tokens are issued only to push, workflow_dispatch, schedule or repository_dispatch runs on the deploy branch 'main'.";
 
-function loginResponse(allowedScopes, withheldReason, knownScopes = KNOWN_SCOPES) {
+const ROOT_WRITE_WITHHELD_REASON = "'infra-root-write' tokens are issued only to the infrastructure root repository.";
+
+const ORG_ADMIN_WITHHELD_REASON =
+  "This organization limits non-deploy branch token permissions, so 'org-repo-admin' tokens are issued only to push, workflow_dispatch, schedule or repository_dispatch runs on the deploy branch 'main'.";
+
+const DENIED_WRITE_SCOPES = [
+  { scope: 'infra-root-write', code: 'NOT_ROOT_REPOSITORY', reason: ROOT_WRITE_WITHHELD_REASON },
+  { scope: 'org-repo-admin', code: 'NON_DEPLOY_RUN', reason: ORG_ADMIN_WITHHELD_REASON },
+  { scope: 'propose-infra-change', code: 'NON_DEPLOY_RUN', reason: WITHHELD_REASON },
+];
+
+function loginResponse(allowedScopes, deniedScopes = DENIED_WRITE_SCOPES) {
   return {
     ok: true,
     status: 200,
     statusText: 'OK',
-    body: { token: 'provider-token', known_scopes: knownScopes, allowed_scopes: allowedScopes, withheld_reason: withheldReason },
+    body: { token: 'provider-token', allowed_scopes: allowedScopes, denied_scopes: deniedScopes },
   };
 }
 
@@ -134,9 +146,6 @@ function nonDeployRunResponse(message) {
 function readOutput(core, name) {
   return JSON.parse(core.setOutput.mock.calls.find(c => c[0] === name)[1]);
 }
-
-const WITHHELD_REASON =
-  "This organization limits non-deploy branch token permissions, so 'infra-root-write', 'org-repo-admin' and 'propose-infra-change' tokens are issued only to push, workflow_dispatch, schedule or repository_dispatch runs on the deploy branch 'main'.";
 
 function limitExceededResponse(limit, used) {
   return errorResponse(403, 'Forbidden', {
@@ -362,10 +371,10 @@ describe('pipelines-credentials action', () => {
   });
 
   describe('tokens withheld by the Gruntwork Developer Portal API', () => {
-    test('withholds a scope missing from the allow list without fetching it or reading its fallback', async () => {
+    test('withholds a denied scope without fetching it or reading its fallback', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([
-        loginResponse(['pipelines-read', 'pr-comment'], WITHHELD_REASON),
+        loginResponse(['pipelines-read', 'pr-comment']),
         okResponse('gruntwork-pat'),
         okResponse('org-pat'),
       ]);
@@ -389,7 +398,7 @@ describe('pipelines-credentials action', () => {
     test('does not fail the step when the withheld token has no fallback', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([
-        loginResponse(['pipelines-read'], WITHHELD_REASON),
+        loginResponse(['pipelines-read']),
         okResponse('gruntwork-pat'),
         okResponse('org-pat'),
       ]);
@@ -400,10 +409,10 @@ describe('pipelines-credentials action', () => {
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
-    test('names the scope when login withholds it without a reason', async () => {
+    test('names the scope when login denies it without a reason', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([
-        loginResponse(['pipelines-read']),
+        loginResponse(['pipelines-read'], [{ scope: 'propose-infra-change', code: 'NON_DEPLOY_RUN' }]),
         okResponse('gruntwork-pat'),
         okResponse('org-pat'),
       ]);
@@ -415,7 +424,7 @@ describe('pipelines-credentials action', () => {
       });
     });
 
-    test('fetches every token when login returns no allow list', async () => {
+    test('fetches every token when login returns no denied_scopes', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([
         okResponse('provider-token'),
@@ -465,10 +474,10 @@ describe('pipelines-credentials action', () => {
     });
 
     test.each([
-      { name: 'allowed_scopes is null', login: loginResponse(null, WITHHELD_REASON) },
-      { name: 'allowed_scopes is not an array', login: loginResponse('pipelines-read', WITHHELD_REASON) },
-      { name: 'known_scopes is missing', login: { ...okResponse(), body: { token: 'provider-token', allowed_scopes: ['pipelines-read'] } } },
-      { name: 'known_scopes is not an array', login: loginResponse(['pipelines-read'], WITHHELD_REASON, {}) },
+      { name: 'denied_scopes is null', login: loginResponse(['pipelines-read'], null) },
+      { name: 'denied_scopes is not an array', login: loginResponse(['pipelines-read'], 'propose-infra-change') },
+      { name: 'denied_scopes is missing', login: { ...okResponse(), body: { token: 'provider-token', allowed_scopes: ['pipelines-read'] } } },
+      { name: 'denied_scopes has no entry with a scope', login: loginResponse(['pipelines-read'], [null, 'propose-infra-change', { scope: 42 }]) },
     ])('fetches every token when $name', async ({ login }) => {
       const core = createCoreMock();
       const fetch = createFetchMock([login, okResponse('gruntwork-pat'), okResponse('org-pat'), okResponse('infra-pat')]);
@@ -480,7 +489,7 @@ describe('pipelines-credentials action', () => {
       expect(readOutput(core, 'withheld_scopes')).toEqual({});
     });
 
-    test('fetches a scope missing from known_scopes and falls back when it is refused', async () => {
+    test('fetches a scope in neither list and falls back when it is refused', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([loginResponse(['pipelines-read']), errorResponse(404, 'Not Found')]);
 
@@ -496,7 +505,7 @@ describe('pipelines-credentials action', () => {
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
-    test('fails the step for a scope missing from known_scopes that is refused without a fallback', async () => {
+    test('fails the step for a scope in neither list that is refused without a fallback', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([loginResponse(['pipelines-read']), errorResponse(404, 'Not Found')]);
 
@@ -529,12 +538,12 @@ describe('pipelines-credentials action', () => {
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
-    test('uses the default reason when the login withheld_reason is not a string', async () => {
+    test('uses the default reason when the denied scope reason is not a string', async () => {
       const core = createCoreMock();
 
       await runAction({
         coreMock: core,
-        fetchMock: createFetchMock([loginResponse(['pipelines-read'], { text: 'not a string' })]),
+        fetchMock: createFetchMock([loginResponse(['pipelines-read'], [{ scope: 'propose-infra-change', code: 'NON_DEPLOY_RUN', reason: { text: 'not a string' } }])]),
         env: { ...SINGLE_TOKEN_ENV, TOKEN_REQUESTS: JSON.stringify([{ name: 'my_token', path: 'propose-infra-change/acme-corp', fallback_env: 'MY_FALLBACK' }]) },
       });
 
@@ -547,7 +556,7 @@ describe('pipelines-credentials action', () => {
 
     test('lists a scope withheld from two requests once', async () => {
       const core = createCoreMock();
-      const fetch = createFetchMock([loginResponse(['pipelines-read'], WITHHELD_REASON)]);
+      const fetch = createFetchMock([loginResponse(['pipelines-read'])]);
 
       const { logEntries } = await runAction({
         coreMock: core,
@@ -569,11 +578,11 @@ describe('pipelines-credentials action', () => {
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
-    test('lists each withheld scope from the allow list under its scope', async () => {
+    test('lists each requested denied scope with its own reason', async () => {
       const core = createCoreMock();
-      const fetch = createFetchMock([loginResponse(['pipelines-read'], WITHHELD_REASON), okResponse('org-pat')]);
+      const fetch = createFetchMock([loginResponse(['pipelines-read']), okResponse('org-pat')]);
 
-      await runAction({
+      const { logEntries } = await runAction({
         coreMock: core,
         fetchMock: fetch,
         env: {
@@ -587,15 +596,18 @@ describe('pipelines-credentials action', () => {
       });
 
       expect(readOutput(core, 'withheld_scopes')).toEqual({
-        'infra-root-write': WITHHELD_REASON,
+        'infra-root-write': ROOT_WRITE_WITHHELD_REASON,
         'propose-infra-change': WITHHELD_REASON,
       });
+      expect(countEntriesContaining(logEntries, `[root_write] Withheld by the Gruntwork Developer Portal API: ${ROOT_WRITE_WITHHELD_REASON}`)).toBe(1);
+      expect(countEntriesContaining(logEntries, `[infra_write] Withheld by the Gruntwork Developer Portal API: ${WITHHELD_REASON}`)).toBe(1);
+      expect(countEntriesContaining(logEntries, ORG_ADMIN_WITHHELD_REASON)).toBe(0);
     });
 
     test('sets withheld_scopes to an empty object when every token is issued', async () => {
       const core = createCoreMock();
       const fetch = createFetchMock([
-        loginResponse(['pipelines-read', 'propose-infra-change', 'pr-comment']),
+        loginResponse(['pipelines-read', 'propose-infra-change', 'pr-comment'], []),
         okResponse('gruntwork-pat'),
         okResponse('org-pat'),
         okResponse('infra-pat'),

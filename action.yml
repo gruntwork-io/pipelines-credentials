@@ -112,7 +112,7 @@ runs:
           const tokenRequests = JSON.parse(process.env.TOKEN_REQUESTS)
           const apiBaseURL = process.env.API_BASE_URL
           let providerToken = null
-          let scopeAllowance
+          let deniedScopeReasons
 
           const login = async (idToken) => {
             const { response, body } = await sendRequest(`${apiBaseURL}/tokens/auth/login`, {
@@ -132,13 +132,13 @@ runs:
 
           const stringOrUndefined = (value) => typeof value === "string" ? value : undefined
 
-          const readScopeAllowance = (loginBody) => {
-            if (!Array.isArray(loginBody.known_scopes) || !Array.isArray(loginBody.allowed_scopes)) return undefined
-            return {
-              knownScopes: loginBody.known_scopes,
-              allowedScopes: loginBody.allowed_scopes,
-              withheldReason: stringOrUndefined(loginBody.withheld_reason)
+          const readDeniedScopeReasons = (loginBody) => {
+            if (!Array.isArray(loginBody.denied_scopes)) return undefined
+            const reasons = new Map()
+            for (const deniedScope of loginBody.denied_scopes) {
+              if (typeof deniedScope?.scope === "string") reasons.set(deniedScope.scope, stringOrUndefined(deniedScope.reason))
             }
+            return reasons
           }
 
           const scopeOf = (tokenRequest) =>
@@ -146,11 +146,8 @@ runs:
 
           const describeUnavailableScope = (tokenRequest) => `The Gruntwork Developer Portal API does not issue '${scopeOf(tokenRequest)}' tokens to this run.`
 
-          // Withhold only scopes the Gruntwork Developer Portal API says it knows. A scope it doesn't list (a typo, or one newer than the Developer Portal API) is fetched like any other, so it either succeeds or fails and uses its fallback secret.
-          const isWithheld = (tokenRequest) => {
-            const scope = scopeOf(tokenRequest)
-            return !!scopeAllowance && scopeAllowance.knownScopes.includes(scope) && !scopeAllowance.allowedScopes.includes(scope)
-          }
+          // Withhold only scopes the Gruntwork Developer Portal API lists in denied_scopes. A scope it doesn't list (a typo, or one newer than the Developer Portal API) is fetched like any other, so it either succeeds or fails and uses its fallback secret.
+          const isWithheld = (tokenRequest) => !!deniedScopeReasons && deniedScopeReasons.has(scopeOf(tokenRequest))
 
           const reportIfLimitExceeded = async (body) => {
             const parsedBody = parseJsonOrUndefined(body)
@@ -214,7 +211,7 @@ runs:
 
             const loginBody = await withRetry(() => login(idToken), "login")
             providerToken = loginBody.token
-            scopeAllowance = readScopeAllowance(loginBody)
+            deniedScopeReasons = readDeniedScopeReasons(loginBody)
           } catch (error) {
             console.log(`Auth failed, using fallbacks for all tokens:`)
             console.log(`  ${formatError(error)}`)
@@ -227,7 +224,7 @@ runs:
           if (providerToken) {
             const fetchPromises = tokenRequests.map(async (req) => {
               if (isWithheld(req)) {
-                return { name: req.name, scope: scopeOf(req), status: "withheld", withheldReason: scopeAllowance.withheldReason || describeUnavailableScope(req) }
+                return { name: req.name, scope: scopeOf(req), status: "withheld", withheldReason: deniedScopeReasons.get(scopeOf(req)) || describeUnavailableScope(req) }
               }
               try {
                 const token = await withRetry(() => fetchPat(req.path), `fetchToken:${req.name}`)
