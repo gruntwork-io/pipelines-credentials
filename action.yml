@@ -112,7 +112,7 @@ runs:
           const tokenRequests = JSON.parse(process.env.TOKEN_REQUESTS)
           const apiBaseURL = process.env.API_BASE_URL
           let providerToken = null
-          let withheldScopeReasons
+          let withheldScopeReasons = new Map()
 
           const login = async (idToken) => {
             const { response, body } = await sendRequest(`${apiBaseURL}/tokens/auth/login`, {
