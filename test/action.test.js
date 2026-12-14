@@ -119,13 +119,14 @@ function createContextMock(prNumber) {
 const WITHHELD_REASON =
   "This organization limits non-deploy branch token permissions, so 'propose-infra-change' tokens are issued only to push, workflow_dispatch, schedule or repository_dispatch runs on the deploy branch 'main'.";
 
-const ROOT_WRITE_WITHHELD_REASON = "'infra-root-write' tokens are issued only to the infrastructure root repository.";
+const ROOT_WRITE_WITHHELD_REASON =
+  "This organization limits non-deploy branch token permissions, so 'infra-root-write' tokens are issued only to push, workflow_dispatch, schedule or repository_dispatch runs on the deploy branch 'main'.";
 
 const ORG_ADMIN_WITHHELD_REASON =
   "This organization limits non-deploy branch token permissions, so 'org-repo-admin' tokens are issued only to push, workflow_dispatch, schedule or repository_dispatch runs on the deploy branch 'main'.";
 
 const DENIED_WRITE_SCOPES = [
-  { scope: 'infra-root-write', code: 'NOT_ROOT_REPOSITORY', reason: ROOT_WRITE_WITHHELD_REASON },
+  { scope: 'infra-root-write', code: 'NON_DEPLOY_RUN', reason: ROOT_WRITE_WITHHELD_REASON },
   { scope: 'org-repo-admin', code: 'NON_DEPLOY_RUN', reason: ORG_ADMIN_WITHHELD_REASON },
   { scope: 'propose-infra-change', code: 'NON_DEPLOY_RUN', reason: WITHHELD_REASON },
 ];
@@ -603,6 +604,26 @@ describe('pipelines-credentials action', () => {
       expect(countEntriesContaining(logEntries, `[infra_write] Withheld by the Gruntwork Developer Portal API: ${WITHHELD_REASON}`)).toBe(1);
       expect(countEntriesContaining(logEntries, ORG_ADMIN_WITHHELD_REASON)).toBe(0);
     });
+
+    test.each(['NOT_ROOT_REPOSITORY', 'GITHUB_ACTIONS_ONLY', undefined])(
+      'requests a scope denied with code %s and uses its fallback when refused',
+      async (code) => {
+        const core = createCoreMock();
+        const fetch = createFetchMock([
+          loginResponse(['pipelines-read'], [{ scope: 'propose-infra-change', code, reason: 'Not issued to this repository.' }]),
+          okResponse('gruntwork-pat'),
+          okResponse('org-pat'),
+          errorResponse(403, 'Forbidden', { error: 'Forbidden' }),
+        ]);
+
+        await runAction({ coreMock: core, fetchMock: fetch, env: DEFAULT_ENV });
+
+        expect(fetch.mock.calls.map(([url]) => url).filter((url) => url.includes('/propose-infra-change/'))).toHaveLength(1);
+        expect(readOutput(core, 'tokens_json').infra_write).toBe('fallback-write-pat');
+        expect(readOutput(core, 'withheld_scopes')).toEqual({});
+        expect(core.setFailed).not.toHaveBeenCalled();
+      }
+    );
 
     test('sets withheld_scopes to an empty object when every token is issued', async () => {
       const core = createCoreMock();
